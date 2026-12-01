@@ -1039,7 +1039,7 @@ describe('EXPO_UNSTABLE_CDP_LOGS', () => {
     reporter.logDeviceConsole({ level: 'log', data: ['100%s', 'done'] });
 
     expect(stripVTControlCharacters(format(...terminal.log.mock.calls[0]))).toBe(
-      ' LOG    100%s done'
+      ' LOG  100%s done'
     );
   });
 
@@ -1050,7 +1050,7 @@ describe('EXPO_UNSTABLE_CDP_LOGS', () => {
 
     expect(
       terminal.log.mock.calls.map((call) => stripVTControlCharacters(format(...call)))
-    ).toEqual(['iPhone 18 Pro  LOG    hello', 'Pixel 10a      LOG    hello']);
+    ).toEqual(['iPhone 18 Pro  LOG  hello', 'Pixel 10a      LOG  hello']);
   });
 
   it('labels server logs in the device column', () => {
@@ -1060,7 +1060,7 @@ describe('EXPO_UNSTABLE_CDP_LOGS', () => {
     reporter.logServerConsole('log', ['GET /api/articles %d', 200, { cached: true }]);
 
     expect(stripVTControlCharacters(format(...terminal.log.mock.calls[0]))).toBe(
-      'Server         LOG    GET /api/articles 200 { cached: true }'
+      'Server         LOG  GET /api/articles 200 { cached: true }'
     );
   });
 
@@ -1068,7 +1068,7 @@ describe('EXPO_UNSTABLE_CDP_LOGS', () => {
     reporter.setConsoleDevices(() => ['iPhone 18 Pro']);
     reporter.logDeviceConsole({ level: 'log', data: ['hello'], device: 'iPhone 18 Pro' });
 
-    expect(stripVTControlCharacters(format(...terminal.log.mock.calls[0]))).toBe(' LOG    hello');
+    expect(stripVTControlCharacters(format(...terminal.log.mock.calls[0]))).toBe(' LOG  hello');
   });
 
   it('labels web and DOM logs in the device column', () => {
@@ -1082,9 +1082,9 @@ describe('EXPO_UNSTABLE_CDP_LOGS', () => {
     expect(
       terminal.log.mock.calls.map((call) => stripVTControlCharacters(format(...call)))
     ).toEqual([
-      'Web            LOG    hello',
-      'iPhone 18 Pro  LOG    hello',
-      'DOM            WARN   hello',
+      'Web            LOG  hello',
+      'iPhone 18 Pro  LOG  hello',
+      'DOM            WRN  hello',
     ]);
   });
 
@@ -1092,9 +1092,9 @@ describe('EXPO_UNSTABLE_CDP_LOGS', () => {
     reporter.logDeviceConsole({ level: 'warn', data: ['Parsed article {\n  words: 1\n}'] });
 
     expect(stripVTControlCharacters(format(...terminal.log.mock.calls[0])).split('\n')).toEqual([
-      ' WARN   Parsed article {',
-      '          words: 1',
-      '        }',
+      ' WRN  Parsed article {',
+      '        words: 1',
+      '      }',
     ]);
   });
 
@@ -1102,17 +1102,17 @@ describe('EXPO_UNSTABLE_CDP_LOGS', () => {
     reporter.logDeviceConsole({ level: 'log', data: [Array(20).fill('word').join(' ')] });
 
     expect(stripVTControlCharacters(format(...terminal.log.mock.calls[0])).split('\n')).toEqual([
-      ' LOG    word word word word word word word word word word word word word word',
-      '        word word word word word word',
+      ' LOG  word word word word word word word word word word word word word word word',
+      '      word word word word word',
     ]);
   });
 
   it('starts a wrapped line at the message column when the line before fills the width', () => {
-    reporter.logDeviceConsole({ level: 'log', data: ['x'.repeat(72) + ' tail'] });
+    reporter.logDeviceConsole({ level: 'log', data: ['x'.repeat(74) + ' tail'] });
 
     expect(stripVTControlCharacters(format(...terminal.log.mock.calls[0])).split('\n')).toEqual([
-      ' LOG    ' + 'x'.repeat(72),
-      '        tail',
+      ' LOG  ' + 'x'.repeat(74),
+      '      tail',
     ]);
   });
 
@@ -1198,7 +1198,7 @@ describe('repeated CDP logs', () => {
     reporter.log('Tapped send');
     reporter.log('Tapped send');
 
-    expect(await reporter.lines()).toEqual([' LOG    [x3] Tapped send']);
+    expect(await reporter.lines()).toEqual([' LOG  [x3] Tapped send']);
   });
 
   it('starts a new line when a different message is logged', async () => {
@@ -1210,9 +1210,9 @@ describe('repeated CDP logs', () => {
     reporter.log('Tapped send');
 
     expect(await reporter.lines()).toEqual([
-      ' LOG    [x2] Tapped send',
-      ' LOG    Sent 3 pages',
-      ' LOG    Tapped send',
+      ' LOG  [x2] Tapped send',
+      ' LOG  Sent 3 pages',
+      ' LOG  Tapped send',
     ]);
   });
 
@@ -1226,9 +1226,9 @@ describe('repeated CDP logs', () => {
     reporter.log('Polling inbox', { device: 'Pixel 10a', level: 'warn' });
 
     expect(await reporter.lines()).toEqual([
-      'iPhone 18 Pro  LOG    [x2] Polling inbox',
-      'Pixel 10a      LOG    Polling inbox',
-      'Pixel 10a      WARN   Polling inbox',
+      'iPhone 18 Pro  LOG  [x2] Polling inbox',
+      'Pixel 10a      LOG  Polling inbox',
+      'Pixel 10a      WRN  Polling inbox',
     ]);
   });
 
@@ -1241,9 +1241,9 @@ describe('repeated CDP logs', () => {
     reporter.log('Sent 3 pages');
 
     expect(await reporter.lines()).toEqual([
-      ' LOG    Tapped send',
-      '        ↳ repeated 2 more times',
-      ' LOG    Sent 3 pages',
+      ' LOG  Tapped send',
+      '      ↳ repeated 2 more times',
+      ' LOG  Sent 3 pages',
     ]);
   });
 
@@ -1259,9 +1259,9 @@ describe('repeated CDP logs', () => {
     await terminal.flush();
 
     expect(fake.lines()).toEqual([
-      ' LOG    [x2] Tapped send',
+      ' LOG  [x2] Tapped send',
       expect.stringContaining(' iPhone 18 Pro: App reloaded '),
-      ' LOG    Tapped send',
+      ' LOG  Tapped send',
     ]);
   });
 
@@ -1274,7 +1274,7 @@ describe('repeated CDP logs', () => {
     reporter._log({ type: 'client_log', level: 'log', data: ['hello'], mode: 'web' } as any);
     await terminal.flush();
 
-    expect(fake.lines()).toEqual([' LOG    [x2] hello']);
+    expect(fake.lines()).toEqual([' LOG  [x2] hello']);
   });
 });
 
