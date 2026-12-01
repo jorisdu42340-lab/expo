@@ -53,6 +53,7 @@ const SOURCE_COLORS = [chalk.cyan, chalk.magenta, chalk.green, chalk.blue];
 const LEVEL_CHIP_WIDTH = 7;
 const MIN_MESSAGE_WIDTH = 20;
 const DIM_BACKGROUND = 237;
+const DIVIDER_MAX_WIDTH = 120;
 
 interface RepeatedLog {
   key: string;
@@ -329,6 +330,12 @@ export class MetroTerminalReporter extends TerminalReporter {
   /** Labels a device or other log source, in a color that tells it apart from the others. */
   labelSource(key: string, name: string): string {
     return this.#labelSource(key, name);
+  }
+
+  /** Prints a full-width divider that marks an event in an app, such as a reload. */
+  logDeviceDivider(device: string, message: string): void {
+    this.#repeatedLog = null;
+    this.terminal.log('%s', formatDivider(device, message));
   }
 
   #consoleDeviceNames: () => string[] = () => [];
@@ -841,6 +848,17 @@ export function createSourceLabeler(): (key: string, name: string) => string {
     }
     return SOURCE_COLORS[(order - 1) % SOURCE_COLORS.length]!(name);
   };
+}
+
+function formatDivider(device: string, message: string): string {
+  const width = Math.min(process.stdout.columns ?? 80, DIVIDER_MAX_WIDTH);
+  const dashes = Math.max(0, width - ` ${stripVTControlCharacters(device)}: ${message} `.length);
+  const left = Math.floor(dashes / 2);
+  return chalk.bgAnsi256(DIM_BACKGROUND)(
+    chalk.dim('-'.repeat(left) + ' ') +
+      chalk.bold(device) +
+      chalk.dim(`: ${message} ` + '-'.repeat(dashes - left))
+  );
 }
 
 function levelChipWidth(level: ClientLogLevel): number {
