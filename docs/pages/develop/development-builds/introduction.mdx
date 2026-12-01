@@ -1,49 +1,432 @@
----
-title: Introduction to development builds
-sidebar_title: Introduction and setup
-description: Learn how to create a development build in your Expo project and why use a development build instead of Expo Go.
-searchRank: 98
-searchPosition: 1
-hideTOC: true
-hasVideoLink: true
----
+// Mes rituels — appli d'habitudes avec rappels (iOS + Android, Expo)
+// Dépendances : expo-notifications, @react-native-async-storage/async-storage
+import React, { useEffect, useMemo, useState, useCallback } from 'react';
+import {
+  View, Text, TouchableOpacity, ScrollView, Modal, TextInput, StyleSheet,
+  Platform, Alert, SafeAreaView, StatusBar, useColorScheme, AppState,
+} from 'react-native';
+import * as Notifications from 'expo-notifications';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 
-import { BuildMethodForm } from '~/scenes/develop/development-builds/BuildMethodForm';
-import { DevelopmentBuildInstructions } from '~/scenes/develop/development-builds/DevelopmentBuildInstructions';
-import DevelopmentBuildAgentPrompt from '~/scenes/develop/development-builds/instructions/agent-prompt.mdx';
-import { RelatedSkills } from '~/ui/components/RelatedSkills';
-import { VideoBoxLink } from '~/ui/components/VideoBoxLink';
+const STORE_KEY = 'rituels-v1';
+const COLORS = ['#2f8a5b', '#2f62d0', '#e0573a', '#d9930d', '#14868a', '#c23d78'];
+const DN = ['Lun', 'Mar', 'Mer', 'Jeu', 'Ven', 'Sam', 'Dim'];
 
-<DevelopmentBuildAgentPrompt />
+// Affiche la notification même si l'appli est ouverte
+Notifications.setNotificationHandler({
+  handleNotification: async () => ({
+    shouldShowBanner: true, shouldShowList: true, shouldShowAlert: true,
+    shouldPlaySound: true, shouldSetBadge: false,
+  }),
+});
 
-When you create a new Expo app with [`create-expo-app`](/get-started/create-a-project/), you start with a project where you update TypeScript/JavaScript code on your local machine and view the changes in the Expo Go app. A **development build** is essentially **your own version of Expo Go** where you are free to use any native libraries and change any native configuration.
+// ---------- Outils dates ----------
+const pad = (n) => String(n).padStart(2, '0');
+const keyOf = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const wd = (d) => (d.getDay() + 6) % 7; // 0 = lundi
+const addDays = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
+const uid = () => Math.random().toString(36).slice(2, 10);
+const hm = (h) => `${pad(h.hour)}:${pad(h.minute)}`;
 
-A **development build is recommended when you want to create your own app and release to app stores**. It includes the [`expo-dev-client`](/versions/latest/sdk/dev-client/) library, which augments the built-in React Native development tooling. The tooling also includes support for inspecting network requests and a ["launcher" UI](/develop/development-builds/use-development-builds/#the-launcher-screen) that lets you switch between different development servers (such as between a server running on your machine or a teammate's machine) and deployments of your app (such as published updates with [Expo Update](/eas-update/introduction/)).
+const STARTER = [
+  { id: 'h1', name: "Boire 1,5 L d'eau", freq: 'daily', days: [], hour: 9, minute: 0, color: COLORS[1] },
+  { id: 'h2', name: 'Lire 20 minutes', freq: 'daily', days: [], hour: 21, minute: 30, color: COLORS[0] },
+  { id: 'h3', name: 'Séance de sport', freq: 'weekly', days: [0, 2, 4], hour: 18, minute: 0, color: COLORS[2] },
+];
 
-<VideoBoxLink
-  videoId="FdjczjkwQKE"
-  title="Expo Go & Development Builds: which should you use?"
-  description="In this tutorial video, Beto explains what each of them is and when to choose a development build."
-/>
+const isDue = (h, d) => h.freq === 'daily' || h.days.includes(wd(d));
+const freqTxt = (h) => (h.freq === 'daily' || h.days.length === 7)
+  ? 'Tous les jours' : [...h.days].sort().map((i) => DN[i]).join(', ');
 
-## How would you like to build your development build?
+// ---------- Notifications ----------
+async function setupNotifications() {
+  if (Platform.OS === 'android') {
+    await Notifications.setNotificationChannelAsync('rappels', {
+      name: 'Rappels d’habitudes',
+      importance: Notifications.AndroidImportance.HIGH,
+      sound: 'default',
+    });
+  }
+  const current = await Notifications.getPermissionsAsync();
+  let granted = current.granted || current.ios?.status === Notifications.IosAuthorizationStatus.PROVISIONAL;
+  if (!granted) {
+    const asked = await Notifications.requestPermissionsAsync();
+    granted = asked.granted || asked.ios?.status === Notifications.IosAuthorizationStatus.PROVISIONAL;
+  }
+  return granted;
+}
 
-All three methods produce the same development build. They differ in where the app compiles and what you need to have installed on your machine.
+// Expo : weekday 1 = dimanche … 7 = samedi. Ici 0 = lundi … 6 = dimanche.
+const toExpoWeekday = (d) => ((d + 1) % 7) + 1;
 
-<BuildMethodForm />
+async function rescheduleAll(habits) {
+  await Notifications.cancelAllScheduledNotificationsAsync();
+  for (const h of habits) {
+    const content = {
+      title: h.name,
+      body: 'C’est l’heure de ton rituel. Ouvre l’appli pour le cocher.',
+      sound: 'default',
+      data: { habitId: h.id },
+    };
+    if (h.freq === 'daily' || h.days.length === 7) {
+      await Notifications.scheduleNotificationAsync({
+        content,
+        trigger: {
+          type: Notifications.SchedulableTriggerInputTypes.DAILY,
+          hour: h.hour, minute: h.minute, channelId: 'rappels',
+        },
+      });
+    } else {
+      for (const d of h.days) {
+        const weekday = toExpoWeekday(d);
+        const trigger = Platform.OS === 'ios'
+          ? { type: Notifications.SchedulableTriggerInputTypes.CALENDAR, weekday, hour: h.hour, minute: h.minute, repeats: true }
+          : { type: Notifications.SchedulableTriggerInputTypes.WEEKLY, weekday, hour: h.hour, minute: h.minute, channelId: 'rappels' };
+        await Notifications.scheduleNotificationAsync({ content, trigger });
+      }
+    }
+  }
+}
 
----
+// ---------- Appli ----------
+export default function App() {
+  const dark = useColorScheme() === 'dark';
+  const t = dark ? THEME.dark : THEME.light;
+  const [habits, setHabits] = useState(null);
+  const [log, setLog] = useState({});
+  const [now, setNow] = useState(new Date());
+  const [notifOk, setNotifOk] = useState(true);
+  const [form, setForm] = useState(null); // null = fermé
 
-<DevelopmentBuildInstructions />
+  // Chargement
+  useEffect(() => {
+    (async () => {
+      try {
+        const raw = await AsyncStorage.getItem(STORE_KEY);
+        const s = raw ? JSON.parse(raw) : null;
+        setHabits(s?.habits ?? STARTER);
+        setLog(s?.log ?? {});
+      } catch { setHabits(STARTER); }
+      try { setNotifOk(await setupNotifications()); } catch { setNotifOk(false); }
+    })();
+  }, []);
 
----
+  // Rafraîchit l'heure (et la date au retour dans l'appli)
+  useEffect(() => {
+    const id = setInterval(() => setNow(new Date()), 60000);
+    const sub = AppState.addEventListener('change', (s) => { if (s === 'active') setNow(new Date()); });
+    return () => { clearInterval(id); sub.remove(); };
+  }, []);
 
-## After you install the development build
+  // Sauvegarde
+  useEffect(() => {
+    if (habits) AsyncStorage.setItem(STORE_KEY, JSON.stringify({ habits, log })).catch(() => {});
+  }, [habits, log]);
 
-Launch the development build from your device's Home screen and connect to a development server from the launcher screen to start working on your app. To learn how to use your new build, including the launcher screen, rebuilding, and debugging, see [Use a development build](/develop/development-builds/use-development-builds/). For common questions about development builds and Expo Go, including what you can't do in Expo Go and why, see the [FAQ](/develop/development-builds/faq/).
+  // Reprogramme les rappels quand les habitudes changent
+  useEffect(() => {
+    if (habits && notifOk) rescheduleAll(habits).catch(() => {});
+  }, [habits, notifOk]);
 
-### Expo Skills for AI agents
+  const done = useCallback((h, d) => (log[keyOf(d)] || []).includes(h.id), [log]);
+  const toggle = (h, d) => {
+    const k = keyOf(d);
+    setLog((L) => {
+      const a = L[k] || [];
+      const next = { ...L, [k]: a.includes(h.id) ? a.filter((x) => x !== h.id) : [...a, h.id] };
+      if (!next[k].length) delete next[k];
+      return next;
+    });
+  };
+  const streak = (h) => {
+    let n = 0, d = new Date(now);
+    if (!done(h, d)) d = addDays(d, -1);
+    for (let i = 0; i < 400; i++) {
+      if (isDue(h, d)) { if (done(h, d)) n++; else break; }
+      d = addDays(d, -1);
+    }
+    return n;
+  };
+  const rate = (h) => {
+    let tot = 0, ok = 0, d = new Date(now);
+    for (let i = 0; i < 30; i++) { if (isDue(h, d)) { tot++; if (done(h, d)) ok++; } d = addDays(d, -1); }
+    return tot ? Math.round((ok / tot) * 100) : 0;
+  };
 
-If you use an AI agent, install [Expo Skills](/skills/) to teach it the workflows on this page:
+  const today = useMemo(() => (habits || []).filter((h) => isDue(h, now))
+    .sort((a, b) => hm(a).localeCompare(hm(b))), [habits, now]);
+  const others = (habits || []).filter((h) => !isDue(h, now));
+  const doneN = today.filter((h) => done(h, now)).length;
+  const nowHM = `${pad(now.getHours())}:${pad(now.getMinutes())}`;
+  const monday = addDays(now, -wd(now));
+  const week = [...Array(7)].map((_, i) => addDays(monday, i));
+  const todayKey = keyOf(now);
 
-<RelatedSkills names={['expo-dev-client', 'eas-simulator']} />
+  const saveHabit = (h) => {
+    setHabits((H) => (H.some((x) => x.id === h.id) ? H.map((x) => (x.id === h.id ? h : x)) : [...H, h]));
+    setForm(null);
+  };
+  const deleteHabit = (h) => {
+    Alert.alert('Supprimer ?', `« ${h.name} » et ses rappels seront supprimés.`, [
+      { text: 'Annuler', style: 'cancel' },
+      { text: 'Supprimer', style: 'destructive', onPress: () => {
+        setHabits((H) => H.filter((x) => x.id !== h.id));
+        setLog((L) => {
+          const n = {};
+          for (const k in L) { const a = L[k].filter((x) => x !== h.id); if (a.length) n[k] = a; }
+          return n;
+        });
+        setForm(null);
+      } },
+    ]);
+  };
+  const testNotif = async () => {
+    const ok = await setupNotifications();
+    setNotifOk(ok);
+    if (!ok) { Alert.alert('Notifications bloquées', 'Autorise les notifications pour cette appli dans les réglages du téléphone.'); return; }
+    await Notifications.scheduleNotificationAsync({
+      content: { title: 'Test réussi', body: 'Tes rappels fonctionnent sur ce téléphone.', sound: 'default' },
+      trigger: { type: Notifications.SchedulableTriggerInputTypes.TIME_INTERVAL, seconds: 5, channelId: 'rappels' },
+    });
+    Alert.alert('C’est parti', 'Une notification arrive dans 5 secondes. Tu peux fermer l’appli pour tester.');
+  };
+
+  if (!habits) return <View style={[s.fill, { backgroundColor: t.bg }]} />;
+
+  const pct = today.length ? doneN / today.length : 0;
+
+  return (
+    <SafeAreaView style={[s.fill, { backgroundColor: t.bg }]}>
+      <StatusBar barStyle={dark ? 'light-content' : 'dark-content'} />
+      <ScrollView contentContainerStyle={s.wrap}>
+        {/* En-tête */}
+        <View style={[s.header, { backgroundColor: t.main }]}>
+          <View style={{ flex: 1 }}>
+            <Text style={[s.h1, { color: t.onMain }]}>Mes rituels</Text>
+            <Text style={[s.date, { color: t.onMain }]}>
+              {now.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' })}
+            </Text>
+            <View style={s.bar}><View style={[s.barFill, { width: `${pct * 100}%` }]} /></View>
+          </View>
+          <View style={s.count}>
+            <Text style={[s.countBig, { color: t.onMain }]}>{today.length ? `${doneN}/${today.length}` : '—'}</Text>
+            <Text style={[s.countSmall, { color: t.onMain }]}>
+              {!today.length ? 'repos' : doneN === today.length ? 'bravo !' : 'faits'}
+            </Text>
+          </View>
+        </View>
+
+        {!notifOk && (
+          <TouchableOpacity onPress={testNotif} style={[s.warn, { borderColor: t.late }]}>
+            <Text style={{ color: t.late, fontWeight: '600' }}>Notifications désactivées : touche ici pour les autoriser.</Text>
+          </TouchableOpacity>
+        )}
+
+        {/* Aujourd'hui */}
+        <Text style={[s.h2, { color: t.ink }]}>Aujourd'hui</Text>
+        {today.length === 0 && <Text style={[s.empty, { backgroundColor: t.panel, color: t.soft }]}>Rien de prévu aujourd'hui. Profite !</Text>}
+        {today.map((h) => {
+          const d = done(h, now), late = !d && hm(h) <= nowHM, st = streak(h);
+          return (
+            <View key={h.id} style={[s.item, { backgroundColor: t.panel }]}>
+              <TouchableOpacity
+                accessibilityRole="checkbox" accessibilityState={{ checked: d }} accessibilityLabel={h.name}
+                onPress={() => toggle(h, now)}
+                style={[s.chk, { borderColor: h.color, backgroundColor: d ? h.color : 'transparent' }]}>
+                {d && <Text style={s.tick}>✓</Text>}
+              </TouchableOpacity>
+              <TouchableOpacity style={{ flex: 1 }} onPress={() => setForm(h)}>
+                <Text style={[s.name, { color: d ? t.soft : t.ink, textDecorationLine: d ? 'line-through' : 'none' }]}>{h.name}</Text>
+                <Text style={[s.meta, { color: late ? t.late : t.soft, fontWeight: late ? '600' : '400' }]}>
+                  {hm(h)} · {late ? 'À faire maintenant' : freqTxt(h)}
+                </Text>
+              </TouchableOpacity>
+              <View style={s.streak}>
+                <Text style={[s.streakN, { color: t.ink }]}>{st}</Text>
+                <Text style={[s.streakL, { color: t.soft }]}>{st > 1 ? 'jours' : 'jour'}</Text>
+              </View>
+            </View>
+          );
+        })}
+
+        {/* Semaine */}
+        <Text style={[s.h2, { color: t.ink }]}>Cette semaine</Text>
+        <View style={[s.week, { backgroundColor: t.panel }]}>
+          <View style={s.row}>
+            <Text style={[s.wName, { color: t.soft }]}> </Text>
+            {week.map((d, i) => (
+              <Text key={i} style={[s.wHead, { color: keyOf(d) === todayKey ? t.main : t.soft, fontWeight: keyOf(d) === todayKey ? '700' : '500' }]}>
+                {DN[i][0]}{'\n'}{d.getDate()}
+              </Text>
+            ))}
+            <Text style={[s.wRate, { color: t.soft }]}>30 j</Text>
+          </View>
+          {habits.map((h) => (
+            <View key={h.id} style={s.row}>
+              <Text numberOfLines={1} style={[s.wName, { color: t.ink }]}>{h.name}</Text>
+              {week.map((d, i) => {
+                const k = keyOf(d);
+                if (!isDue(h, d)) return <View key={i} style={s.cell}><View style={[s.dot, { borderColor: t.line, borderStyle: 'dashed' }]} /></View>;
+                const fut = k > todayKey, on = done(h, d);
+                return (
+                  <TouchableOpacity key={i} style={s.cell} disabled={fut} onPress={() => toggle(h, d)}>
+                    <View style={[s.dot, { borderColor: h.color, backgroundColor: on ? h.color : 'transparent', opacity: fut ? 0.35 : 1 }]} />
+                  </TouchableOpacity>
+                );
+              })}
+              <Text style={[s.wRate, { color: t.soft }]}>{rate(h)}%</Text>
+            </View>
+          ))}
+          <Text style={[s.note, { color: t.soft }]}>Touche un rond d'un jour passé pour rattraper un oubli.</Text>
+        </View>
+
+        {/* Autres jours */}
+        {others.length > 0 && <Text style={[s.h2, { color: t.ink }]}>Pas aujourd'hui</Text>}
+        {others.map((h) => (
+          <TouchableOpacity key={h.id} onPress={() => setForm(h)} style={[s.item, { backgroundColor: t.panel }]}>
+            <View style={[s.swatch, { backgroundColor: h.color }]} />
+            <View style={{ flex: 1 }}>
+              <Text style={[s.name, { color: t.ink }]}>{h.name}</Text>
+              <Text style={[s.meta, { color: t.soft }]}>{hm(h)} · {freqTxt(h)}</Text>
+            </View>
+          </TouchableOpacity>
+        ))}
+
+        <TouchableOpacity onPress={testNotif} style={[s.ghost, { borderColor: t.line }]}>
+          <Text style={{ color: t.ink, fontWeight: '600', fontSize: 15 }}>Tester une notification</Text>
+        </TouchableOpacity>
+        <Text style={[s.note, { color: t.soft, textAlign: 'center' }]}>Touche une habitude pour la modifier. Tout reste sur ce téléphone.</Text>
+      </ScrollView>
+
+      <TouchableOpacity style={s.add} onPress={() => setForm({})} accessibilityRole="button">
+        <Text style={s.addTxt}>+ Nouvelle habitude</Text>
+      </TouchableOpacity>
+
+      <HabitForm
+        visible={!!form} initial={form} t={t} count={habits.length}
+        onClose={() => setForm(null)} onSave={saveHabit} onDelete={deleteHabit}
+      />
+    </SafeAreaView>
+  );
+}
+
+// ---------- Formulaire ----------
+function HabitForm({ visible, initial, t, count, onClose, onSave, onDelete }) {
+  const editing = !!initial?.id;
+  const [name, setName] = useState('');
+  const [freq, setFreq] = useState('daily');
+  const [days, setDays] = useState([]);
+  const [hour, setHour] = useState(9);
+  const [minute, setMinute] = useState(0);
+  const [color, setColor] = useState(COLORS[0]);
+  const [err, setErr] = useState('');
+
+  useEffect(() => {
+    if (!visible) return;
+    setName(initial?.name ?? '');
+    setFreq(initial?.freq ?? 'daily');
+    setDays(initial?.days ?? [wd(new Date())]);
+    setHour(initial?.hour ?? 9);
+    setMinute(initial?.minute ?? 0);
+    setColor(initial?.color ?? COLORS[count % COLORS.length]);
+    setErr('');
+  }, [visible]);
+
+  const submit = () => {
+    const n = name.trim();
+    if (!n) return setErr('Donne un nom à ton habitude.');
+    if (freq === 'weekly' && !days.length) return setErr('Choisis au moins un jour.');
+    onSave({
+      id: initial?.id ?? uid(), name: n, freq,
+      days: freq === 'weekly' ? [...days].sort() : [], hour, minute, color,
+    });
+  };
+  const Chip = ({ on, label, onPress, wide }) => (
+    <TouchableOpacity onPress={onPress}
+      style={[s.chip, wide && { paddingHorizontal: 16 }, { borderColor: on ? t.main : t.line, backgroundColor: on ? t.main : t.panel }]}>
+      <Text style={{ color: on ? t.onMain : t.ink, fontWeight: '500', fontSize: 15 }}>{label}</Text>
+    </TouchableOpacity>
+  );
+  const Step = ({ value, set, max, step }) => (
+    <View style={[s.stepper, { backgroundColor: t.panel }]}>
+      <TouchableOpacity style={s.stepBtn} onPress={() => set((value - step + max) % max)}><Text style={[s.stepTxt, { color: t.ink }]}>−</Text></TouchableOpacity>
+      <Text style={[s.stepVal, { color: t.ink }]}>{pad(value)}</Text>
+      <TouchableOpacity style={s.stepBtn} onPress={() => set((value + step) % max)}><Text style={[s.stepTxt, { color: t.ink }]}>+</Text></TouchableOpacity>
+    </View>
+  );
+
+  return (
+    <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
+      <View style={s.overlay}>
+        <ScrollView style={[s.sheet, { backgroundColor: t.bg }]} contentContainerStyle={{ padding: 22, gap: 16 }} keyboardShouldPersistTaps="handled">
+          <Text style={[s.h2, { color: t.ink, marginTop: 0 }]}>{editing ? 'Modifier l’habitude' : 'Nouvelle habitude'}</Text>
+
+          <Text style={[s.label, { color: t.ink }]}>Nom</Text>
+          <TextInput value={name} onChangeText={setName} maxLength={60} placeholder="Ex. Lire 20 minutes"
+            placeholderTextColor={t.soft} style={[s.input, { color: t.ink, backgroundColor: t.panel, borderColor: t.line }]} />
+
+          <Text style={[s.label, { color: t.ink }]}>Rythme</Text>
+          <View style={s.wrapRow}>
+            <Chip wide on={freq === 'daily'} label="Tous les jours" onPress={() => setFreq('daily')} />
+            <Chip wide on={freq === 'weekly'} label="Certains jours" onPress={() => setFreq('weekly')} />
+          </View>
+          {freq === 'weekly' && (
+            <View style={s.wrapRow}>
+              {DN.map((n, i) => (
+                <Chip key={i} on={days.includes(i)} label={n}
+                  onPress={() => setDays((D) => (D.includes(i) ? D.filter((x) => x !== i) : [...D, i]))} />
+              ))}
+            </View>
+          )}
+
+          <Text style={[s.label, { color: t.ink }]}>Heure du rappel</Text>
+          <View style={[s.wrapRow, { alignItems: 'center' }]}>
+            <Step value={hour} set={setHour} max={24} step={1} />
+            <Text style={{ color: t.ink, fontSize: 22, fontWeight: '700' }}>:</Text>
+            <Step value={minute} set={setMinute} max={60} step={5} />
+          </View>
+
+          <Text style={[s.label, { color: t.ink }]}>Couleur</Text>
+          <View style={s.wrapRow}>
+            {COLORS.map((c) => (
+              <TouchableOpacity key={c} onPress={() => setColor(c)}
+                style={[s.color, { backgroundColor: c, borderColor: color === c ? t.ink : 'transparent' }]} />
+            ))}
+          </View>
+
+          {!!err && <Text style={{ color: t.late }}>{err}</Text>}
+
+          <View style={s.wrapRow}>
+            <TouchableOpacity onPress={onClose} style={[s.btn, { backgroundColor: t.panel }]}><Text style={{ color: t.ink, fontWeight: '600', fontSize: 16 }}>Annuler</Text></TouchableOpacity>
+            <TouchableOpacity onPress={submit} style={[s.btn, { backgroundColor: t.main }]}><Text style={{ color: t.onMain, fontWeight: '600', fontSize: 16 }}>Enregistrer</Text></TouchableOpacity>
+          </View>
+          {editing && (
+            <TouchableOpacity onPress={() => onDelete(initial)} style={{ alignItems: 'center', padding: 12 }}>
+              <Text style={{ color: t.late, fontWeight: '600' }}>Supprimer cette habitude</Text>
+            </TouchableOpacity>
+          )}
+        </ScrollView>
+      </View>
+    </Modal>
+  );
+}
+
+// ---------- Style ----------
+const THEME = {
+  light: { bg: '#ffffff', panel: '#f3f6f4', ink: '#14201a', soft: '#5b6b62', line: '#dfe7e2', main: '#1f5a40', onMain: '#ffffff', late: '#c2410c' },
+  dark: { bg: '#0e1713', panel: '#16221c', ink: '#e9f1ec', soft: '#9db0a5', line: '#25352d', main: '#5fc391', onMain: '#0e1713', late: '#ff9a66' },
+};
+
+const s = StyleSheet.create({
+  fill: { flex: 1 },
+  wrap: { padding: 16, paddingBottom: 120, paddingTop: Platform.OS === 'android' ? 36 : 16 },
+  header: { borderRadius: 24, padding: 20, flexDirection: 'row', alignItems: 'center', gap: 16 },
+  h1: { fontSize: 32, fontWeight: '700' },
+  date: { fontSize: 16, opacity: 0.85, marginTop: 4, textTransform: 'capitalize' },
+  bar: { height: 8, borderRadius: 4, backgroundColor: 'rgba(255,255,255,.25)', marginTop: 12, overflow: 'hidden' },
+  barFill: { height: 8, borderRadius: 4, backgroundColor: '#f4b63f' },
+  count: { alignItems: 'center', minWidth: 72 },
+  countBig: { fontSize: 28, fontWeight: '700' },
+  countSmall: { fontSize: 13, opacity: 0.85 },
+  warn: { borderWidth: 2, borderRadius: 14, padding: 12, marginTop: 14 },
+  h2: { fontSize: 21, fontWeight: '600', marginTo
